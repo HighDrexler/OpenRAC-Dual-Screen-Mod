@@ -1,0 +1,11 @@
+[package]
+name = "rc-formats"
+version = "0.3.4"
+edition = "2021"
+license = "ISC"
+publish = false
+description = "ReRAC's readers for the Ratchet & Clank (PS2) disc and level formats (vendored, see ../README.md)."
+
+[dependencies]
+thiserror = "2"
+bytemuck = { version = "1", features = ["derive", "min_const_generics", "extern_crate_alloc"] }

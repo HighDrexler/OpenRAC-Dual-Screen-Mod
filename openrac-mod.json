@@ -1,0 +1,19 @@
+{
+  "format": 2,
+  "id": "dual-screen",
+  "name": "Dual screen companion",
+  "version": "0.1.0",
+  "author": "ReRAC contributors",
+  "description": "Puts a touch companion on a second screen, such as the AYN Thor's lower display: quick select, the map, the pause menu and skipping scenes. Android only.",
+  "license": "ISC",
+  "api": "1.33",
+  "multiplayer": "input",
+  "games": { "rac1": ["ntsc"], "rac2": ["ntsc2"] },
+  "plugin": {
+    "android-arm64": "lib/android-arm64/libdual_screen.so"
+  },
+  "settings": [
+    { "key": "enabled", "name": "Use the second screen", "type": "bool", "default": true,
+      "description": "Show the companion on the device's second screen when there is one." }
+  ]
+}

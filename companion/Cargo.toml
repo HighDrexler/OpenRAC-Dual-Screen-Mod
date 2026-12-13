@@ -1,0 +1,22 @@
+[package]
+name = "dual_screen_companion"
+version = "0.1.0"
+edition = "2021"
+description = "ReRAC's dual screen companion feed, run against OpenRAC's game memory"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+# ReRAC's own game and format crates, so the companion draws what ReRAC draws: vendored (vendor/README.md),
+# since the companion's rc-game code is not in ReRAC's published history yet.
+[dependencies]
+rc-formats = { path = "vendor/rc-formats" }
+rc-game = { path = "vendor/rc-game" }
+anyhow = "1"
+jni = "0.21"
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+debug = false

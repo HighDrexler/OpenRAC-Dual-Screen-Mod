@@ -1,0 +1,10 @@
+[package]
+name = "rc-game"
+version = "0.3.4"
+edition = "2021"
+license = "ISC"
+publish = false
+description = "ReRAC's port of the game's logic (vendored, see ../README.md)."
+
+[dependencies]
+rc-formats = { path = "../rc-formats" }
