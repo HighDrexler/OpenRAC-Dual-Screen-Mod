@@ -21,6 +21,14 @@ You can turn the second screen off in the mod's settings ("Use the second screen
 
 ![Ratchet & Clank with the companion on the lower screen](screenshots/rac1.png)
 
+Tap the star for the planet's skill points:
+
+![The skill point list on the companion screen](screenshots/rac1-skill-points.png)
+
+The pause menu, with the planet, counters and objective beside it:
+
+![The pause menu on the companion screen](screenshots/rac1-pause.png)
+
 **Going Commando**
 
 ![Going Commando with the companion on the lower screen](screenshots/rac2.png)
@@ -46,4 +54,4 @@ The mod is built into `build/package/dual-screen/`.
 
 ## Credits
 
-The companion comes from ReRAC; its code in `companion/vendor` is under the ISC license (`companion/vendor/LICENSE-ReRAC`). The rest of this mod is under the MIT license (`LICENSE`).
+This mod is under the MIT license (`LICENSE`). The companion comes from ReRAC; its code in `companion/vendor` keeps ReRAC's ISC license (`companion/vendor/LICENSE-ReRAC`).
