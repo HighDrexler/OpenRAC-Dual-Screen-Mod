@@ -15,6 +15,7 @@ The companion screen shows:
 
 You can turn the second screen off in the mod's settings ("Use the second screen").
 
+Clicking the top left logo on the companion screen (qforce logo in rac 1, Megacorp in GC) will take you back to the home page (weapon wheel+map)
 ## Screenshots
 
 **Ratchet & Clank**
