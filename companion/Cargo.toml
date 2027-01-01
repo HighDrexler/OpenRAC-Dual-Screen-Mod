@@ -1,6 +1,6 @@
 [package]
 name = "dual_screen_companion"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "ReRAC's dual screen companion feed, run against OpenRAC's game memory"
 publish = false

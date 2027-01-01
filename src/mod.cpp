@@ -137,6 +137,25 @@ std::string start_companion(const std::string& game) {
 
 #endif  // __ANDROID__
 
+#ifdef __ANDROID__
+// OpenRAC's folder of the game's disc: the files its set-up wrote and their sector map, or in an older set-up
+// disc.iso (companion/src/image.rs). A port that cannot name the game's data folder keeps it where the Android
+// launcher installs games. Empty when neither is known.
+static std::string disc_folder(openrac::Mod& mod, const std::string& game) {
+    std::string data;
+    if (mod.game_data_dir(game.c_str(), data) <= 0) {
+        void* sdl = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+        auto files = sdl ? reinterpret_cast<const char* (*)()>(dlsym(sdl, "SDL_GetAndroidInternalStoragePath")) : nullptr;
+        const char* root = files ? files() : nullptr;
+        if (root == nullptr) {
+            return {};
+        }
+        data = std::string(root) + "/games/active/" + game + "/data";
+    }
+    return data + "/iso_data/" + game;
+}
+#endif
+
 // Going Commando: OpenRAC's hook entries the companion calls on the game's thread (crate gc.rs).
 using Rac2Fn = std::int32_t (*)(std::int32_t);
 static Rac2Fn g_rac2_equip = nullptr;
@@ -159,14 +178,8 @@ static void load_rac2(openrac::Mod& mod) {
     g_rac2_equip = reinterpret_cast<Rac2Fn>(api->hook_entry("Item_Equip", "i32(i32)"));
     g_rac2_text = reinterpret_cast<Rac2Fn>(api->hook_entry("Text_ById", "i32(i32)"));
     if (g_rac2_equip == nullptr) mod.warn("no Item_Equip: the companion cannot equip");
-    std::string data;
-    if (mod.game_data_dir("rac2", data) <= 0) {
-        void* sdl = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
-        auto files = sdl ? reinterpret_cast<const char* (*)()>(dlsym(sdl, "SDL_GetAndroidInternalStoragePath")) : nullptr;
-        const char* root = files ? files() : nullptr;
-        data = root != nullptr ? std::string(root) + "/games/active/rac2/data" : std::string();
-    }
-    ds_start_rac2(data.empty() ? nullptr : (data + "/iso_data/rac2/disc.iso").c_str());
+    const std::string disc = disc_folder(mod, "rac2");
+    ds_start_rac2(disc.empty() ? nullptr : disc.c_str());
     mod.on_pad([](int port, std::uint8_t* report, int size) { press(port, report, size); });
     mod.on_frame([&mod, api] {
         const openrac_play_status status = mod.play_status();
@@ -181,14 +194,135 @@ static void load_rac2(openrac::Mod& mod) {
 #endif
 }
 
+// Up Your Arsenal: the game's own functions the companion calls on the game's thread (uya.rs), by the disc's names.
+using Rac3Equip = std::int32_t (*)(std::int32_t);
+using Rac3Transform = std::int32_t (*)(std::int32_t, openrac_gaddr, std::int32_t);
+using Rac3Icons = void (*)(std::int32_t, std::int32_t);
+static const openrac_api* g_rac3_api = nullptr;
+static Rac3Equip g_rac3_equip = nullptr;
+static Rac3Transform g_rac3_transform = nullptr;
+static Rac3Icons g_rac3_icons = nullptr;
+
+// hero_item_request: asks for an item in the hand (or the boots', suit's or back's slot).
+extern "C" std::int32_t ds_rac3_equip(std::int32_t item) { return g_rac3_equip != nullptr ? g_rac3_equip(item) : 0; }
+
+// map_transform_get: the world to map transform of `level` where the hero is (-1: the area he is in), into `out`.
+extern "C" std::int32_t ds_rac3_map_transform(std::int32_t level, float* out) {
+    if (g_rac3_transform == nullptr) {
+        return 0;
+    }
+    openrac_gaddr stack = 0;
+    const openrac_gaddr room = g_rac3_api->stack_push(4 * sizeof(float), &stack);
+    const std::int32_t done = g_rac3_transform(level, room, -1);
+    std::memcpy(out, g_rac3_api->memory + room, 4 * sizeof(float));
+    g_rac3_api->stack_pop(stack);
+    return done;
+}
+
+// map_icons_setup: places the map's icons, without moving the map's view.
+extern "C" std::int32_t ds_rac3_map_icons(std::int32_t level) {
+    if (g_rac3_icons == nullptr) {
+        return 0;
+    }
+    g_rac3_icons(level, 0);
+    return 1;
+}
+
+extern "C" void ds_start_rac3(int pal, const char* disc);
+extern "C" void ds_frame_rac3(std::uint8_t* memory, openrac_gaddr (*relocate)(openrac_gaddr),
+                              openrac_gaddr (*relocate_level)(int, openrac_gaddr), int phase, int level);
+
+// Up Your Arsenal (NTSC-U and PAL), its single-player levels.
+static void load_rac3(openrac::Mod& mod) {
+#ifndef __ANDROID__
+    mod.info("no second screen on this platform; the companion is Android only");
+#else
+    if (!mod.setting<bool>("enabled")) {
+        mod.info("off in the mod's settings");
+        return;
+    }
+    const openrac_api* api = &mod.api();
+    const bool pal = mod.version() == "pal";
+    g_rac3_api = api;
+    g_rac3_equip = reinterpret_cast<Rac3Equip>(api->function(pal ? "func_L01_0044CD60" : "func_L01_00449AE8"));
+    g_rac3_transform = reinterpret_cast<Rac3Transform>(api->function(pal ? "func_L01_00431608" : "func_L01_0042E778"));
+    g_rac3_icons = reinterpret_cast<Rac3Icons>(api->function(pal ? "func_L01_00438028" : "func_L01_00434F68"));
+    if (g_rac3_equip == nullptr) mod.warn("no hero_item_request: the companion cannot equip");
+    if (g_rac3_transform == nullptr) mod.warn("no map_transform_get: the companion has no map");
+    if (g_rac3_icons == nullptr) mod.warn("no map_icons_setup: the companion's map has no markers");
+    const std::string disc = disc_folder(mod, "rac3");
+    ds_start_rac3(pal ? 1 : 0, disc.empty() ? nullptr : disc.c_str());
+    mod.on_pad([](int port, std::uint8_t* report, int size) { press(port, report, size); });
+    mod.on_frame([&mod, api] {
+        const openrac_play_status status = mod.play_status();
+        ds_frame_rac3(mod.memory().base(), api->relocate_data, api->relocate_level_data, status.phase, status.level);
+    });
+    const std::string why = start_companion("rac3");
+    if (!why.empty()) {
+        mod.warn("no companion: " + why);
+        return;
+    }
+    mod.info("companion started (Up Your Arsenal)");
+#endif
+}
+
+// Deadlocked's ui_player_try_equip_weapon: equips an item for a player when the game allows it.
+using Rac4Equip = std::int32_t (*)(std::int32_t, std::int32_t);
+static Rac4Equip g_rac4_equip = nullptr;
+extern "C" std::int32_t ds_rac4_equip(std::int32_t item) { return g_rac4_equip != nullptr ? g_rac4_equip(0, item) : 0; }
+
+extern "C" void ds_start_rac4(int pal, const char* disc);
+extern "C" void ds_frame_rac4(std::uint8_t* memory, openrac_gaddr (*relocate)(openrac_gaddr), int phase, int level,
+                              const float* own);
+
+// Deadlocked, its campaign (dl.rs). The manifest names NTSC-U only: OpenRAC 1.3 does not offer the PAL disc yet.
+static void load_rac4(openrac::Mod& mod) {
+#ifndef __ANDROID__
+    mod.info("no second screen on this platform; the companion is Android only");
+#else
+    if (!mod.setting<bool>("enabled")) {
+        mod.info("off in the mod's settings");
+        return;
+    }
+    const openrac_api* api = &mod.api();
+    const bool pal = mod.version() == "pal";
+    g_rac4_equip = reinterpret_cast<Rac4Equip>(api->function(pal ? "func_00498F30" : "func_004981F8"));
+    if (g_rac4_equip == nullptr) mod.warn("no ui_player_try_equip_weapon: the companion cannot equip");
+    const std::string disc = disc_folder(mod, "rac4");
+    ds_start_rac4(pal ? 1 : 0, disc.empty() ? nullptr : disc.c_str());
+    mod.on_pad([](int port, std::uint8_t* report, int size) { press(port, report, size); });
+    mod.on_frame([&mod, api] {
+        const openrac_play_status status = mod.play_status();
+        openrac_pose pose{};
+        pose.size = sizeof pose;
+        const bool placed = api->hero_pose(&pose) == OPENRAC_HOOK_OK;
+        ds_frame_rac4(mod.memory().base(), api->relocate_data, status.phase, status.level, placed ? pose.position : nullptr);
+    });
+    const std::string why = start_companion("rac4");
+    if (!why.empty()) {
+        mod.warn("no companion: " + why);
+        return;
+    }
+    mod.info("companion started (Deadlocked)");
+#endif
+}
+
 void load(openrac::Mod& mod) {
+    if (mod.game() == "rac4" && (mod.version() == "ntsc" || mod.version() == "pal")) {
+        load_rac4(mod);
+        return;
+    }
+    if (mod.game() == "rac3" && (mod.version() == "ntsc" || mod.version() == "pal")) {
+        load_rac3(mod);
+        return;
+    }
     if (mod.game() == "rac2" && mod.version() == "ntsc2") {
         load_rac2(mod);
         return;
     }
     if (mod.game() != "rac1" || mod.version() != "ntsc") {
         // ReRAC's code names the game's memory by NTSC-U addresses, and reads the NTSC-U disc.
-        throw openrac::Error("the dual screen companion is for Ratchet & Clank (NTSC-U) so far");
+        throw openrac::Error("the dual screen companion is for Ratchet & Clank, Going Commando (NTSC-U), Up Your Arsenal and Deadlocked");
     }
 #ifndef __ANDROID__
     mod.info("no second screen on this platform; the companion is Android only");
@@ -199,19 +333,11 @@ void load(openrac::Mod& mod) {
         return;
     }
 
-    // The disc image OpenRAC imported, in the game's data folder. A port that cannot name the folder
-    // (game_data_dir answers no) keeps it where the Android launcher installs games.
-    std::string data;
-    if (mod.game_data_dir("rac1", data) <= 0) {
-        void* sdl = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
-        auto files = sdl ? reinterpret_cast<const char* (*)()>(dlsym(sdl, "SDL_GetAndroidInternalStoragePath")) : nullptr;
-        const char* root = files ? files() : nullptr;
-        if (root == nullptr) {
-            throw openrac::Error("cannot find the game's data folder");
-        }
-        data = std::string(root) + "/games/active/rac1/data";
+    const std::string disc = disc_folder(mod, "rac1");
+    if (disc.empty()) {
+        throw openrac::Error("cannot find the game's data folder");
     }
-    ds_open_disc((data + "/iso_data/rac1/disc.iso").c_str());
+    ds_open_disc(disc.c_str());
 
     mod.on_pad([](int port, std::uint8_t* report, int size) { press(port, report, size); });
 
@@ -233,4 +359,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-OPENRAC_MOD_CPP("dual-screen", "0.1.0", load)
+OPENRAC_MOD_CPP("dual-screen", "0.3.0", load)

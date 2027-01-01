@@ -4,11 +4,16 @@
 //! (java/) calls the natives in [`register`] on Android's main thread. They share [`WHEEL`] and the input
 //! requests below, as ReRAC's `android.rs` shares them between its engine and its activity.
 
+mod art;
 mod disc;
+mod dl;
 mod gc;
+mod image;
 mod mem;
 mod menu;
 mod prims;
+mod uya;
+mod uya_addr;
 mod wheel;
 
 use jni::objects::{JClass, JString};
@@ -25,10 +30,27 @@ macro_rules! log {
     ($($t:tt)*) => { crate::android_log(&format!($($t)*)) };
 }
 
+#[cfg(target_os = "android")]
 extern "C" {
     fn __android_log_write(prio: i32, tag: *const c_char, text: *const c_char) -> i32;
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn android_log(text: &str) { eprintln!("{text}"); }
+
+/// mod.cpp's calls, for the tests, which have no game.
+#[cfg(test)]
+mod no_game {
+    #[no_mangle] extern "C" fn ds_msg_string(_: i32) -> i32 { 0 }
+    #[no_mangle] extern "C" fn ds_rac2_equip(_: i32) -> i32 { 0 }
+    #[no_mangle] extern "C" fn ds_rac2_text(_: i32) -> i32 { 0 }
+    #[no_mangle] extern "C" fn ds_rac3_equip(_: i32) -> i32 { 0 }
+    #[no_mangle] extern "C" fn ds_rac3_map_transform(_: i32, _: *mut f32) -> i32 { 0 }
+    #[no_mangle] extern "C" fn ds_rac3_map_icons(_: i32) -> i32 { 0 }
+    #[no_mangle] extern "C" fn ds_rac4_equip(_: i32) -> i32 { 0 }
+}
+
+#[cfg(target_os = "android")]
 pub(crate) fn android_log(text: &str) {
     let text = std::ffi::CString::new(text.replace('\0', " ")).unwrap_or_default();
     unsafe { __android_log_write(4, c"openrac-dual-screen".as_ptr(), text.as_ptr()) };
@@ -41,6 +63,12 @@ const PLAY_MENU: i32 = 5;
 /// Going Commando's companion (crate::gc), when the game is rac2.
 static GC: Mutex<Option<gc::Gc>> = Mutex::new(None);
 fn is_rac2() -> bool { GC.lock().map_or(false, |g| g.is_some()) }
+/// Up Your Arsenal's companion (crate::uya), when the game is rac3.
+static UYA: Mutex<Option<uya::Uya>> = Mutex::new(None);
+fn is_rac3() -> bool { UYA.lock().map_or(false, |g| g.is_some()) }
+/// Deadlocked's companion (crate::dl), when the game is rac4.
+static DL: Mutex<Option<dl::Dl>> = Mutex::new(None);
+fn is_rac4() -> bool { DL.lock().map_or(false, |g| g.is_some()) }
 static WHEEL: OnceLock<Mutex<wheel::WheelState>> = OnceLock::new();
 fn wheel_state() -> std::sync::MutexGuard<'static, wheel::WheelState> {
     WHEEL.get_or_init(|| Mutex::new(wheel::WheelState::default())).lock().unwrap_or_else(|e| e.into_inner())
@@ -73,7 +101,7 @@ fn clear_companion_input() {
     *PENDING_SLOT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Opens the disc image in the background. `path`: UTF-8, the image OpenRAC imported.
+/// Opens the disc in the background. `path`: UTF-8, OpenRAC's folder of the imported disc (crate::image).
 #[no_mangle]
 pub extern "C" fn ds_open_disc(path: *const c_char) {
     if path.is_null() { return; }
@@ -111,21 +139,101 @@ pub extern "C" fn ds_frame_rac2(memory: *mut u8, relocate: Option<mem::Relocate>
         let request = PENDING_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take();
         gc.tick(&mem, phase == PLAY_PLAYING && SECONDARY.load(Ordering::Acquire), if in_level { level } else { -1 }, request);
         // The pause list on the companion: a row's tap moves the game's cursor there, then Cross a few frames later.
-        let up = gc.menu_open && in_level && SECONDARY.load(Ordering::Acquire);
-        if MENU_VISIBLE.swap(up, Ordering::AcqRel) && !up { clear_companion_input(); }
-        if up && !gc.menu_up { MENU_TOUCH.lock().unwrap_or_else(|e| e.into_inner()).take(); }
-        if up && gc.menu_up {
-            if let Some((_, row, _)) = MENU_TOUCH.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let row = row as i32;
-                if (0..7).contains(&row) {
-                    mem.write_u8(gc::PAUSE_CURSOR, row as u8);
-                    CROSS_IN.store(4, Ordering::Relaxed);
-                }
-            }
-            if CROSS_IN.load(Ordering::Relaxed) > 0 && CROSS_IN.fetch_sub(1, Ordering::Relaxed) == 1 {
-                *MENU_BUTTON.lock().unwrap_or_else(|e| e.into_inner()) = Some((0x40, Instant::now()));
-            }
-        }
+        pause_taps(gc.menu_open && in_level, gc.menu_up, |row| {
+            let row_there = (0..7).contains(&row);
+            if row_there { mem.write_u8(gc::PAUSE_CURSOR, row as u8); }
+            row_there
+        });
+    });
+}
+
+/// The pause menu's taps, in Going Commando and the games after it: `choose` moves the game's cursor to the row tapped
+/// (false when it cannot), and Cross follows once the game has seen it. `list`: the menu's list is up.
+fn pause_taps(open: bool, list: bool, choose: impl Fn(i32) -> bool) {
+    let up = open && SECONDARY.load(Ordering::Acquire);
+    if MENU_VISIBLE.swap(up, Ordering::AcqRel) && !up { clear_companion_input(); }
+    if !up || !list { CROSS_IN.store(0, Ordering::Relaxed); }
+    if !up { return; }
+    let tap = MENU_TOUCH.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if !list { return; }
+    if let Some((_, row, _)) = tap {
+        if choose(row as i32) { CROSS_IN.store(4, Ordering::Relaxed); }
+    }
+    if CROSS_IN.load(Ordering::Relaxed) > 0 && CROSS_IN.fetch_sub(1, Ordering::Relaxed) == 1 {
+        *MENU_BUTTON.lock().unwrap_or_else(|e| e.into_inner()) = Some((0x40, Instant::now()));
+    }
+}
+
+extern "C" {
+    /// mod.cpp: Up Your Arsenal's own functions, called on the game's thread (crate::uya::Calls). 0 when not done.
+    fn ds_rac3_equip(item: i32) -> i32;
+    fn ds_rac3_map_transform(level: i32, out: *mut f32) -> i32;
+    fn ds_rac3_map_icons(level: i32) -> i32;
+    /// Deadlocked's: equips `item` for the first player (crate::dl). 0 when not done.
+    fn ds_rac4_equip(item: i32) -> i32;
+}
+
+/// mod.cpp, for Up Your Arsenal: `pal` its disc, `disc` OpenRAC's folder of it.
+#[no_mangle]
+pub extern "C" fn ds_start_rac3(pal: i32, disc: *const c_char) {
+    let disc = (!disc.is_null()).then(|| unsafe { CStr::from_ptr(disc) }.to_string_lossy().into_owned());
+    let calls = uya::Calls {
+        equip: |item| unsafe { ds_rac3_equip(item) },
+        transform: |level| {
+            let mut out = [0f32; 4];
+            (unsafe { ds_rac3_map_transform(level, out.as_mut_ptr()) } != 0).then_some(out)
+        },
+        place_icons: |level| unsafe { ds_rac3_map_icons(level) != 0 },
+    };
+    let version = if pal != 0 { uya::Version::Pal } else { uya::Version::Ntsc };
+    *UYA.lock().unwrap_or_else(|e| e.into_inner()) = Some(uya::Uya::new(version, disc, calls));
+    log_panics();
+    let _ = PLANET.set(None);
+}
+
+/// mod.cpp's on_frame for Up Your Arsenal. `relocate_level`: openrac_api's relocate_level_data.
+#[no_mangle]
+pub extern "C" fn ds_frame_rac3(memory: *mut u8, relocate: Option<mem::Relocate>, relocate_level: Option<mem::RelocateLevel>, phase: i32, level: i32) {
+    let _ = std::panic::catch_unwind(|| {
+        let mem = mem::Mem::new(memory, relocate).with_levels(relocate_level);
+        let mut uya = UYA.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(uya) = uya.as_mut() else { return };
+        let phase = play_phase(phase);
+        let request = PENDING_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Without the second screen nothing is shown: the game is left alone.
+        if !SECONDARY.load(Ordering::Acquire) { pause_taps(false, false, |_| false); return; }
+        uya.tick(&mem, phase, level, request);
+        pause_taps(uya.menu_open, uya.menu_up, |row| uya.choose(&mem, row));
+    });
+}
+
+fn play_phase(phase: i32) -> uya::Phase {
+    match phase { PLAY_PLAYING => uya::Phase::Playing, PLAY_SCENE => uya::Phase::Scene, PLAY_MENU => uya::Phase::Menu, _ => uya::Phase::Away }
+}
+
+/// mod.cpp, for Deadlocked: `pal` its disc, `disc` OpenRAC's folder of it.
+#[no_mangle]
+pub extern "C" fn ds_start_rac4(pal: i32, disc: *const c_char) {
+    let disc = (!disc.is_null()).then(|| unsafe { CStr::from_ptr(disc) }.to_string_lossy().into_owned());
+    let version = if pal != 0 { uya::Version::Pal } else { uya::Version::Ntsc };
+    *DL.lock().unwrap_or_else(|e| e.into_inner()) = Some(dl::Dl::new(version, disc, |item| unsafe { ds_rac4_equip(item) }));
+    log_panics();
+    let _ = PLANET.set(None);
+}
+
+/// mod.cpp's on_frame for Deadlocked. `own`: this console's hero's x and y, null without one.
+#[no_mangle]
+pub extern "C" fn ds_frame_rac4(memory: *mut u8, relocate: Option<mem::Relocate>, phase: i32, level: i32, own: *const f32) {
+    let _ = std::panic::catch_unwind(|| {
+        let mem = mem::Mem::new(memory, relocate);
+        let mut dl = DL.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dl) = dl.as_mut() else { return };
+        let request = PENDING_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Without the second screen nothing is shown: the game is left alone.
+        if !SECONDARY.load(Ordering::Acquire) { pause_taps(false, false, |_| false); return; }
+        dl.own = (!own.is_null()).then(|| unsafe { [*own, *own.add(1)] });
+        dl.tick(&mem, play_phase(phase), level, request);
+        pause_taps(dl.menu_open, dl.menu_up, |row| dl.choose(&mem, row));
     });
 }
 
@@ -134,13 +242,18 @@ pub extern "C" fn ds_frame_rac2(memory: *mut u8, relocate: Option<mem::Relocate>
 pub extern "C" fn ds_start_rac2(iso: *const c_char) {
     let iso = (!iso.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(iso) }.to_string_lossy().into_owned());
     GC.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(gc::Gc::new).iso = iso;
+    log_panics();
+    let _ = PLANET.set(None);
+}
+
+/// Logs each panic once: they are caught at every tick.
+fn log_panics() {
     std::panic::set_hook(Box::new(|info| {
         static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let text = info.to_string();
         let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
         if !seen.contains(&text) { log!("panic: {text}"); seen.push(text); }
     }));
-    let _ = PLANET.set(None);
 }
 
 fn frame(mem: mem::Mem, phase: i32, level: i32) {
@@ -259,12 +372,16 @@ fn int_array(env: &JNIEnv, pixels: &[i32]) -> jintArray {
 
 extern "system" fn native_wheel(env: JNIEnv, _: JClass) -> jstring {
     let json = if is_rac2() { GC.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.json.clone()).unwrap_or_default() }
+        else if is_rac3() { UYA.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.json.clone()).unwrap_or_default() }
+        else if is_rac4() { DL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.json.clone()).unwrap_or_default() }
         else { wheel_state().json.clone() };
     env.new_string(json).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 extern "system" fn native_icon(env: JNIEnv, _: JClass, key: jint) -> jintArray {
     let pixels = if is_rac2() { GC.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.icons.get(&key).cloned()) }
+        else if is_rac3() { UYA.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.icons.get(&key).cloned()) }
+        else if is_rac4() { DL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.icons.get(&key).cloned()) }
         else { wheel_state().icons.get(&key).cloned() };
     match pixels { Some(p) => int_array(&env, &p), None => std::ptr::null_mut() }
 }
@@ -316,8 +433,10 @@ extern "system" fn native_map_view(_: JNIEnv, _: JClass, zoom: f32, u: f32, v: f
 extern "system" fn native_map_visible(_: JNIEnv, _: JClass, visible: jboolean) { MAP_VISIBLE.store(visible != 0, Ordering::Relaxed); }
 
 extern "system" fn native_companion(env: JNIEnv, _: JClass) -> jstring {
-    if is_rac2() {
-        let json = GC.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.companion.clone()).unwrap_or_default();
+    if is_rac2() || is_rac3() || is_rac4() {
+        let json = if is_rac2() { GC.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.companion.clone()) }
+            else if is_rac3() { UYA.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.companion.clone()) }
+            else { DL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.companion.clone()) }.unwrap_or_default();
         let json = if json.is_empty() { "{}".to_string() } else { json };
         return env.new_string(json).map_or(std::ptr::null_mut(), |s| s.into_raw());
     }

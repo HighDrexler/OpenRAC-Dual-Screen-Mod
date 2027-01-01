@@ -1,4 +1,4 @@
-//! The game's data, read from the disc image OpenRAC imported (`<data>/iso_data/rac1/disc.iso`) with ReRAC's
+//! The game's data, read from the disc OpenRAC imported (`<data>/iso_data/rac1`, crate::image) with ReRAC's
 //! own disc reader, in place of ReRAC's extracted data folder (`rc-engine/src/disc_source.rs`). What is built
 //! here is what ReRAC's `menu_render.rs` and `hud_render::load` build for a level.
 
@@ -12,7 +12,7 @@ use rc_game::menus::quick_select::QuickSelect;
 use rc_game::menus::{MenuAssets, Overlay};
 
 pub struct DiscData {
-    disc: rc_formats::disc::Disc,
+    disc: rc_formats::disc::Disc<crate::image::DiscImage>,
     pub boot: Vec<u8>,
     pub tables: ChunkTables,
     /// Level 01's overlay: ReRAC names the menu records by their level-01 addresses (`Overlay::relocated`).
@@ -23,7 +23,8 @@ pub struct DiscData {
 
 impl DiscData {
     pub fn open(path: &str) -> Result<DiscData> {
-        let disc = rc_formats::disc::Disc::open(path).with_context(|| format!("opening {path}"))?;
+        let image = crate::image::DiscImage::open(path).with_context(|| format!("opening {path}"))?;
+        let disc = rc_formats::disc::Disc::new(rc_formats::iso9660::IsoImage::new(image)?).with_context(|| format!("reading {path}"))?;
         let boot = disc.boot_elf().context("boot executable")?;
         let tables = ChunkTables::from_boot_elf(&boot).context("save chunk tables")?;
         let reference = disc.level(1).context("level 01")?.overlay.context("level 01 overlay")?;
@@ -135,4 +136,17 @@ pub struct Level {
     pub assets: MenuAssets,
     pub frames: Vec<Texture>,
     pub fx: Vec<Option<Texture>>,
+}
+
+#[cfg(test)]
+mod tests {
+    /// With the first game's disc (NTSC-U, a set-up's folder or an image) in DS_RAC1_DISC: a level's data is read.
+    #[test]
+    fn reads_the_first_game() {
+        let Ok(disc) = std::env::var("DS_RAC1_DISC") else { eprintln!("skipped: no DS_RAC1_DISC"); return };
+        let disc = super::DiscData::open(&disc).unwrap();
+        assert!(!disc.planet().unwrap().rgba.is_empty());
+        disc.level(2, 0).unwrap();
+        assert!((0..20).any(|i| disc.map_file(i).is_some()));
+    }
 }

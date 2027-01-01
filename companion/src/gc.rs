@@ -198,7 +198,7 @@ pub struct Gc {
     tick: u64,
     names: HashMap<i32, String>,
     logged: String,
-    /// The disc image (OpenRAC's disc.iso), for the planets' map pictures.
+    /// OpenRAC's folder of the disc (crate::image), for the planets' map pictures.
     pub iso: Option<String>,
     /// The map being read from the disc (its level) and the read: the picture's colour indices.
     map_loading: Option<(i32, std::sync::mpsc::Receiver<Option<Vec<u8>>>)>,
@@ -665,11 +665,7 @@ fn hud_palette(mem: &Mem, key: u16, frame: u32, group: Option<&[u8]>) -> Option<
 
 /// A planet's map from the disc: a WAD block whose eight offsets lead to (third) the 512x512 picture.
 fn read_map(iso: &str, sector: u64, count: u64) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(iso).ok()?;
-    f.seek(SeekFrom::Start(sector * 2048)).ok()?;
-    let mut raw = vec![0u8; (count * 2048) as usize];
-    f.read_exact(&mut raw).ok()?;
+    let raw = crate::image::DiscImage::open(iso).ok()?.read_at(sector * 2048, (count * 2048) as usize).ok()?;
     let data = rc_formats::wad::decompress(&raw).ok()?;
     let at = u32::from_le_bytes(data.get(8..12)?.try_into().ok()?) as usize;
     Some(data.get(at..at + 512 * 512)?.to_vec())
@@ -679,18 +675,17 @@ fn playing_level(level: i32) -> bool { level >= 0 }
 
 /// The HUD bank's group 4 from the disc (see [`Gc::map_art`]), cached on the device once found.
 fn find_map_art(iso: &str, header: &[u8], size: usize) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let cache = "/data/data/dev.openrac.launcher/cache/ds-gc-map-art.bin";
     if let Ok(b) = std::fs::read(cache) { if b.len() == size { return Some(b); } }
     let started = std::time::Instant::now();
-    let mut f = std::fs::File::open(iso).ok()?;
+    let mut f = crate::image::DiscImage::open(iso).ok()?;
     const CHUNK: usize = 8 << 20;
     let mut buf = vec![0u8; CHUNK + header.len()];
     let mut at = 0u64;
     let found = loop {
         f.seek(SeekFrom::Start(at)).ok()?;
-        let mut n = 0;
-        while n < buf.len() { match f.read(&mut buf[n..]) { Ok(0) => break, Ok(k) => n += k, Err(_) => return None } }
+        let n = f.fill(&mut buf).ok()?;
         if n < header.len() { return None; }
         if let Some(i) = buf[..n].windows(header.len()).position(|w| w == header) { break at + i as u64; }
         if n < buf.len() { return None; }
@@ -699,7 +694,7 @@ fn find_map_art(iso: &str, header: &[u8], size: usize) -> Option<Vec<u8>> {
     // The groups: WAD blocks from the bank's +0x1000, 0x40 apart at least; the fifth is group 4.
     f.seek(SeekFrom::Start(found + 0x1000)).ok()?;
     let mut area = vec![0u8; 1 << 20];
-    let n = f.read(&mut area).ok()?;
+    let n = f.fill(&mut area).ok()?;
     let mut blocks = Vec::new();
     let mut i = 0;
     while i + 7 <= n && blocks.len() < 5 {
@@ -722,7 +717,7 @@ fn find_map_art(iso: &str, header: &[u8], size: usize) -> Option<Vec<u8>> {
 
 
 /// A 32x32 platinum bolt (a hexagonal nut, lit from the top left) in the companion's [w, h, ARGB...] form.
-fn platinum_icon() -> Vec<i32> {
+pub(crate) fn platinum_icon() -> Vec<i32> {
     let mut out = vec![32, 32];
     for y in 0..32 {
         for x in 0..32 {

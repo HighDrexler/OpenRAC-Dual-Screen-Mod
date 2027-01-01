@@ -1,8 +1,14 @@
 # OpenRAC Dual Screen Mod
 
-A mod for [OpenRAC](https://github.com/OpenRAC/OpenRAC) that puts a touch companion on a second screen, such as the AYN Thor's lower display. The game stays on the main screen.
+A mod for [OpenRAC](https://git.openrac.dev/OpenRAC/OpenRAC) that puts a touch companion on a second screen, such as the AYN Thor's lower display. The game stays on the main screen.
 
-Works with **Ratchet & Clank** and **Ratchet & Clank: Going Commando** (NTSC), on Android only.
+Works with **Ratchet & Clank** (NTSC), **Ratchet & Clank: Going Commando** (NTSC), **Ratchet & Clank: Up Your Arsenal** (NTSC and PAL) and **Ratchet: Deadlocked** (NTSC), on Android only. Up Your Arsenal and Deadlocked need OpenRAC 1.3 or newer.
+
+The companion is drawn with each game's own font, colours, menu shapes and icons, read from your disc.
+
+**Up Your Arsenal:** the companion covers the single-player levels and stays off in multiplayer. Weapons cannot be changed from it in the Vid-Comics or while playing as Clank.
+
+**Deadlocked:** the companion covers the campaign and stays off in multiplayer matches. In co-op, on one device or online, it shows your weapons, map and missions, but weapons and the pause menu are used with the controller. The European disc (Ratchet: Gladiator) follows when OpenRAC offers it.
 
 ## What it does
 
@@ -10,12 +16,13 @@ The companion screen shows:
 
 - **Quick select.** Tap a weapon or gadget to equip it, or to put it in a quick select slot.
 - **Map.** Drag to pan and pinch to zoom. Tracking keeps Ratchet centred, and markers show without opening the game's map.
-- **Pause menu.** Touch the game's own pause menu, with the planet, the current objective, and gold bolt (or platinum bolt) and skill point counters.
+- **Pause menu.** Touch the game's own pause menu, with the planet, the current objective, and gold (platinum, titanium) bolt and skill point counters. In Deadlocked, mission points take the bolts' place.
 - **Skip scenes.** One tap skips a cutscene.
 
 You can turn the second screen off in the mod's settings ("Use the second screen").
 
-Clicking the top left logo on the companion screen (qforce logo in rac 1, Megacorp in GC) will take you back to the home page (weapon wheel+map)
+Clicking the top left logo on the companion screen (qforce logo in rac 1, Megacorp in GC, the round emblem in Up Your Arsenal, the wings in Deadlocked) will take you back to the home page (weapon wheel+map)
+
 ## Screenshots
 
 **Ratchet & Clank**
@@ -52,6 +59,8 @@ OPENRAC_SDK=... ANDROID_NDK=... ANDROID_SDK=... JAVA_HOME=... tools/build_androi
 ```
 
 The mod is built into `build/package/dual-screen/`.
+
+The companion's tests run on a PC, without a game: `cargo test` in `companion/`. To check the pictures and maps of your own discs too, set `DS_RAC3_DISC` and `DS_RAC4_DISC` to the images and run `cargo test -- --ignored`.
 
 ## Credits
 

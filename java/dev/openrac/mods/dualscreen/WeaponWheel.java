@@ -44,9 +44,18 @@ final class WeaponWheel extends View {
     private boolean enabled, menu, transitioning, focusedPanels;
     // Going Commando (dual-screen mod): the wheel says "gc"; the ring and the text are drawn here, in its look.
     private boolean gc;
+    // Up Your Arsenal and Deadlocked: Going Commando's wheel and map under their own titles.
+    private boolean uya,dl;
     private int gcHeld;
+    // Up Your Arsenal's and Deadlocked's own font and menu shapes, once read from the disc: with them the companion is
+    // drawn in the game's look, without them in Going Commando's.
+    private static final int ART_KEY=-3;
+    private GameArt art;
+    private float ringX=100,ringY=100,ringScale=1;
+    private int forwardKey,gcArrow;
     /** Going Commando's Megacorp logo (its HUD picture 0x755D), kept across levels once read. */
     private Bitmap gcLogo;
+    private int gcLogoKey;
     private String lastError="";
     /** Going Commando's map: its picture's texture key, the hero on it (0..1) and his facing. */
     private JSONArray gcMarks=new JSONArray();
@@ -179,7 +188,7 @@ final class WeaponWheel extends View {
                     JSONObject w=new JSONObject(wheel); lastWheel=wheel; changed=true;
                     long next=w.optLong("generation",-1);
                     if(next!=generation) {
-                        textures.clear(); generation=next; lastCompanion="";
+                        textures.clear(); art=null; generation=next; lastCompanion="";
                         menuCommands.clear(); mapCommands.clear(); panels.clear(); panelsDirty=true;
                         menuPrims=new JSONArray(); menuPanels=new JSONArray();
                         mapZoom=1.6f; follow=true; draggingMap=false;
@@ -200,16 +209,25 @@ final class WeaponWheel extends View {
                     JSONArray box=w.optJSONArray("box");
                     if(box!=null) { originX=(float)box.optDouble(0); originY=(float)box.optDouble(1); boxW=(float)box.optDouble(2); boxH=(float)box.optDouble(3); }
                     enabled=w.optBoolean("enabled");
-                    gc=w.optBoolean("gc"); gcHeld=w.optInt("held");
+                    gc=w.optBoolean("gc"); uya=w.optBoolean("uya"); dl=w.optBoolean("dl"); gcHeld=w.optInt("held");
+                    if(art==null && w.optBoolean("art")) {
+                        int[] shapes=Bridge.nativeIcon(ART_KEY);
+                        if(shapes!=null && shapes.length>6) { textures.remove(-2); gcLogo=null; art=new GameArt(shapes); }
+                    }
+                    JSONArray ring=w.optJSONArray("ring");
+                    if(ring!=null) { ringX=(float)ring.optDouble(0); ringY=(float)ring.optDouble(1); ringScale=(float)ring.optDouble(2); }
+                    forwardKey=w.optInt("forward");
                     JSONObject gm=gc?w.optJSONObject("map"):null;
-                    gcMapKey=gm==null?0:gm.optInt("key");
+                    int mapKey=gm==null?0:gm.optInt("key");
+                    if((uya || dl) && mapKey!=0 && mapKey!=gcMapKey) textures.remove(gcMapKey); // explored further, or another area: a new picture
+                    gcMapKey=mapKey;
                     if(gm!=null) {
-                        texture(gcMapKey); JSONArray h=gm.optJSONArray("hero"),dr=gm.optJSONArray("dir");
+                        texture(gcMapKey); gcArrow=gm.optInt("arrow"); texture(gcArrow); JSONArray h=gm.optJSONArray("hero"),dr=gm.optJSONArray("dir");
                         if(h!=null) { gcHeroU=(float)h.optDouble(0,.5); gcHeroV=(float)h.optDouble(1,.5); if(follow) { centreU=gcHeroU; centreV=gcHeroV; } heroU=gcHeroU; heroV=gcHeroV; }
                         if(dr!=null) { gcDirX=(float)dr.optDouble(0); gcDirY=(float)dr.optDouble(1); }
                         gcMarks=array(gm,"marks"); for(int i=0;i<gcMarks.length();i++) { JSONArray mk=gcMarks.optJSONArray(i); if(mk!=null) texture(mk.optInt(0)); }
                     }
-                    int logo=w.optInt("logo"); if(gc && logo!=0 && gcLogo==null) { texture(logo); gcLogo=textures.get(logo); }
+                    int logo=w.optInt("logo"); if(gc && logo!=0 && (gcLogo==null || (uya || dl) && logo!=gcLogoKey)) { gcLogo=texture(logo); gcLogoKey=logo; }
                     if(gc) for(int i=0;i<count;i++) for(int j=0;j<pageSlots[i].length();j++) { JSONObject sl=pageSlots[i].optJSONObject(j); if(sl!=null) texture(sl.optInt("key")); }
                     texture(-2);
                 }
@@ -220,7 +238,7 @@ final class WeaponWheel extends View {
                     menu=s.optBoolean("menu"); mode=s.optInt("mode"); transitioning=s.optBoolean("transition");
                     continuousArrows=s.optBoolean("continuousArrows");
                     JSONObject start=menu && mode==3?s.optJSONObject("start"):null;
-                    if(start!=null) { texture(start.optInt("boltIcon")); texture(start.optInt("skillIcon")); }
+                    if(start!=null) { texture(start.optInt("boltIcon")); texture(start.optInt("skillIcon")); texture(start.optInt("moneyIcon")); }
                     startPage=start;
                     JSONObject qs=menu && mode==3?s.optJSONObject("quickSelect"):null;
                     if(qs!=null) {
@@ -262,6 +280,7 @@ final class WeaponWheel extends View {
                     if(menu!=wasMenu) { draggingMap=false; panelsDirty=true; }
                     compile(map,mapCommands);
                     long rev=s.optLong("textures");
+                    if(gc) textureRevision=rev; // its pictures stay for the level
                     if(rev!=textureRevision) {
                         // Keep unchanged portraits and map images; discard only unreferenced dynamic images.
                         HashSet<Integer> used=new HashSet<>();
@@ -350,7 +369,8 @@ final class WeaponWheel extends View {
         c.drawBitmap(b,glyphSource,glyphTarget,paint); c.restore();
     }
     private float textWidth(String text,float scale) {
-        if(gc && glyphs.length()==0) { gcText.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD)); gcText.setTextSize(15*scale); return gcText.measureText(text); }
+        if(art!=null) { float width=0; for(int i=0;i<text.length();i++) width+=art.advance(text.charAt(i))-(i>0?art.lead(text.charAt(i)):0); return width*scale*artScale(); }
+        if(gc && glyphs.length()==0) { text=plain(text); gcText.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD)); gcText.setTextSize(15*scale); return gcText.measureText(text); }
         float width=0;
         for(int i=0;i<text.length();i++) { JSONArray g=glyphs.optJSONArray(text.charAt(i)); if(g!=null) width+=g.optInt(3)*scale; }
         return width;
@@ -371,8 +391,43 @@ final class WeaponWheel extends View {
         }
         if(!line.isEmpty() && y+14*u<=area.bottom) fittedLabel(c,line,area.centerX(),y,scale,area.width(),BLUE);
     }
+    /** The scale at which the game's capitals are as tall as the first two games' on the companion. */
+    private float artScale() { return 11/art.capital; }
+    /** Without the game's font: a text without the characters only that font has. */
+    private static String plain(String text) {
+        StringBuilder out=new StringBuilder();
+        for(int i=0;i<text.length();i++) if(text.charAt(i)<0xE000 || text.charAt(i)>=0xF900) out.append(text.charAt(i));
+        return out.toString();
+    }
+    /** A colour of the companion's in the game's own, where it has them. */
+    private int hue(int color) {
+        if(art!=null) return color==GOLD?art.strong:color==BLUE?art.text:color;
+        return color;
+    }
+    private void artLabel(Canvas c,String text,float cx,float y,float scale,int color) {
+        Bitmap font=texture(-2); if(font==null) return;
+        float k=scale*artScale(),x=cx-textWidth(text,scale)/2,top=y+2*scale-art.capitalTop*k,shade=Math.max(1,scale);
+        int ink=hue(color);
+        for(int pass=0;pass<2;pass++) {
+            resetPaint();
+            if(pass==0) { modulate(0,0,0,80); } else modulate(Color.red(ink),Color.green(ink),Color.blue(ink),128);
+            float at=x+(pass==0?shade:0),line=top+(pass==0?shade:0);
+            for(int i=0;i<text.length();i++) {
+                char ch=text.charAt(i); int w=art.width(ch),h=art.height(ch);
+                if(i>0) at-=art.lead(ch)*k;
+                if(ch!=' ' && w>0) {
+                    int u=art.u(ch),v=art.v(ch); float gy=line+art.top(ch)*k;
+                    glyphSource.set(u,v,u+w,v+h); glyphTarget.set(at,gy,at+w*k,gy+h*k); c.drawBitmap(font,glyphSource,glyphTarget,paint);
+                }
+                at+=art.advance(ch)*k;
+            }
+        }
+        resetPaint();
+    }
     private void label(Canvas c,String text,float cx,float y,float scale,int color) {
+        if(art!=null) { artLabel(c,text,cx,y,scale,color); return; }
         if(gc && glyphs.length()==0) {
+            text=plain(text);
             gcText.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD)); gcText.setTextSize(15*scale);
             gcText.setTextAlign(Paint.Align.CENTER); gcText.setColor(color==GOLD?GC_ORANGE:color==BLUE?GC_CYAN:color);
             gcText.setShadowLayer(3*scale,0,0,Color.argb(160,0,0,0));
@@ -394,6 +449,7 @@ final class WeaponWheel extends View {
     }
     private void panel(Canvas c,RectF r,boolean bright) {
         resetPaint(); float u=unit(),a=8*u;
+        if(art!=null) { art.stretch(c,GameArt.PANEL,r,(dl?.6f:.85f)*u,.5f); return; }
         Path p=panelPath; p.reset(); p.moveTo(r.left+a,r.top); p.lineTo(r.right-a,r.top); p.lineTo(r.right,r.top+a);
         p.lineTo(r.right,r.bottom-a); p.lineTo(r.right-a,r.bottom); p.lineTo(r.left+a,r.bottom);
         p.lineTo(r.left,r.bottom-a); p.lineTo(r.left,r.top+a); p.close();
@@ -401,6 +457,20 @@ final class WeaponWheel extends View {
         paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2*u); paint.setColor(bright?BLUE:Color.rgb(109,112,83)); c.drawPath(p,paint);
         paint.setStrokeWidth(u); paint.setColor(Color.rgb(41,48,64));
         c.drawLine(r.left+12*u,r.bottom-5*u,r.right-12*u,r.bottom-5*u,paint); resetPaint();
+    }
+    /** One of a list's rows, a button. */
+    private void row(Canvas c,RectF r,boolean on) {
+        float u=unit();
+        if(art==null) panel(c,r,on);
+        else if(uya) art.stretch(c,on?GameArt.ROW_ON:GameArt.ROW,r,u,.5f);
+        else {
+            if(on) art.stretch(c,GameArt.ROW_ON,new RectF(r.left+2*u,r.top+2*u,r.right-2*u,r.bottom-2*u),1.6f*u,.5f);
+            art.stretch(c,GameArt.PANEL,r,.28f*u,.5f);
+        }
+    }
+    /** A panel whose content fills it: without the bars Up Your Arsenal's own has at its top and bottom. */
+    private void frame(Canvas c,RectF r,boolean bright) {
+        if(art!=null && art.has(GameArt.FRAME)) art.stretch(c,GameArt.FRAME,r,.85f*unit(),.5f); else panel(c,r,bright);
     }
     private void liveMap(Canvas c,RectF area) {
         panel(c,area,companionPage==MAP); float u=unit();
@@ -425,12 +495,20 @@ final class WeaponWheel extends View {
                     resetPaint(); paint.setFilterBitmap(true); glyphTarget.set(mx-half,my-half,mx+half,my+half); c.drawBitmap(b,null,glyphTarget,paint);
                 }
                 float hx=ox+gcHeroU*512*s,hy=oy+gcHeroV*512*s,r=11*u;
+                Bitmap arrow=art!=null?texture(gcArrow):null;
+                if(arrow!=null) {
+                    // The game's own arrow, which points up.
+                    c.save(); c.translate(hx,hy); c.rotate((float)Math.toDegrees(Math.atan2(gcDirX,-gcDirY)));
+                    resetPaint(); paint.setFilterBitmap(true); glyphTarget.set(-14*u,-14*u,14*u,14*u); c.drawBitmap(arrow,null,glyphTarget,paint);
+                    c.restore();
+                } else {
                 Path p=panelPath; p.reset();
                 float px=-gcDirY,py=gcDirX;
                 p.moveTo(hx+gcDirX*r*1.3f,hy+gcDirY*r*1.3f); p.lineTo(hx-gcDirX*r*.8f+px*r*.85f,hy-gcDirY*r*.8f+py*r*.85f);
                 p.lineTo(hx-gcDirX*r*.35f,hy-gcDirY*r*.35f); p.lineTo(hx-gcDirX*r*.8f-px*r*.85f,hy-gcDirY*r*.8f-py*r*.85f); p.close();
                 resetPaint(); paint.setAntiAlias(true); paint.setColor(GC_ORANGE); c.drawPath(p,paint);
                 paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2*u); paint.setColor(Color.BLACK); c.drawPath(p,paint);
+                }
                 resetPaint(); c.restore();
             }
         }
@@ -570,21 +648,21 @@ final class WeaponWheel extends View {
             RectF r=new RectF(area.left,area.top+i*(rowH+gap),listRight,area.top+i*(rowH+gap)+rowH);
             startRows.add(r);
             boolean focus=row.optBoolean("focus");
-            panel(c,r,focus);
+            row(c,r,focus);
             fittedLabel(c,row.optString("label"),r.centerX(),r.centerY()-8*1.3f*u,1.3f*u,r.width()-24*u,focus?GOLD:BLUE);
         }
         startStatus.set(listRight+gap,area.top,area.right,area.bottom);
-        panel(c,startStatus,false);
+        frame(c,startStatus,false);
         float cx=startStatus.centerX(),y=startStatus.top+12*u,width=startStatus.width()-24*u;
         fittedLabel(c,startPage.optString("planet"),cx,y,1.3f*u,width,GOLD); y+=26*u;
         fittedLabel(c,startPage.optString("location"),cx,y,.85f*u,width,BLUE); y+=30*u;
-        resetPaint(); paint.setColor(Color.rgb(41,48,64)); c.drawRect(startStatus.left+12*u,y,startStatus.right-12*u,y+u,paint); y+=14*u;
+        resetPaint(); paint.setColor(art!=null?art.line:Color.rgb(41,48,64)); c.drawRect(startStatus.left+12*u,y,startStatus.right-12*u,y+u,paint); y+=14*u;
         float iconX=startStatus.left+30*u,textX=startStatus.left+(startStatus.width()+30*u)/2;
-        String[] names={"Bolts",gc?"Platinum Bolts":"Gold Bolts","Skill Points"};
+        String[] names={"Bolts",dl?"Mission Points":uya?"Titanium Bolts":gc?"Platinum Bolts":"Gold Bolts","Skill Points"};
         String[] values={String.valueOf(startPage.optInt("bolts")),
             startPage.optInt("goldFound")+" / "+startPage.optInt("goldTotal"),
             startPage.optInt("skillFound")+" / "+startPage.optInt("skillTotal")};
-        int[] icons={0,startPage.optInt("boltIcon"),startPage.optInt("skillIcon")};
+        int[] icons={startPage.optInt("moneyIcon"),startPage.optInt("boltIcon"),startPage.optInt("skillIcon")};
         for(int i=0;i<3;i++) {
             if(icons[i]!=0) collectibleIcon(c,icons[i],iconX,y+12*u,24*u,i==1 && !gc);
             label(c,names[i],textX,y,.8f*u,BLUE);
@@ -594,7 +672,7 @@ final class WeaponWheel extends View {
         String objective=startPage.optString("objective","");
         if(!objective.isEmpty() && !"null".equals(objective)) {
             float top=Math.max(y+6*u,startStatus.bottom-110*u);
-            resetPaint(); paint.setColor(Color.rgb(41,48,64)); c.drawRect(startStatus.left+12*u,top,startStatus.right-12*u,top+u,paint);
+            resetPaint(); paint.setColor(art!=null?art.line:Color.rgb(41,48,64)); c.drawRect(startStatus.left+12*u,top,startStatus.right-12*u,top+u,paint);
             label(c,"Objective",cx,top+8*u,.85f*u,GOLD);
             startObjective.set(startStatus.left+12*u,top+30*u,startStatus.right-12*u,startStatus.bottom-12*u);
             objective(c,objective,startObjective);
@@ -628,7 +706,12 @@ final class WeaponWheel extends View {
     private void pager(Canvas c) {
         float u=unit(),x=getWidth()-35*u;
         pagerBox.set(getWidth()-64*u,0,getWidth()-8*u,39*u);
-        resetPaint(); paint.setColor(GOLD);
+        resetPaint(); paint.setColor(hue(GOLD));
+        Bitmap forward=art!=null?texture(forwardKey):null;
+        if(forward!=null) {
+            c.save(); c.translate(x,19.5f*u); if(wheelPage==pageSlots.length-1) c.scale(-1,1);
+            glyphTarget.set(-14*u,-14*u,14*u,14*u); c.drawBitmap(forward,null,glyphTarget,paint); c.restore(); return;
+        }
         c.save(); c.translate(x,19.5f*u); c.scale(wheelPage==pageSlots.length-1?-u:u,u);
         pagerPath.reset();
         for(int i=0;i<2;i++) { float left=-14+i*14; pagerPath.moveTo(left,-10); pagerPath.lineTo(left+12,0); pagerPath.lineTo(left,10); pagerPath.close(); }
@@ -667,7 +750,56 @@ final class WeaponWheel extends View {
         }
         resetPaint();
     }
+    /** The game's own quick select: Up Your Arsenal's ring of eight, Deadlocked's three by three. */
+    private void artRing(Canvas c,RectF area) {
+        float u=unit(),scale=Math.min(area.width()/(boxW+4),area.height()/(boxH+4));
+        float x=area.centerX()-boxW*scale/2,y=area.centerY()-boxH*scale/2,cx=x+ringX*scale,cy=y+ringY*scale,s=ringScale*scale;
+        wheelBox.set(x,y,x+boxW*scale,y+boxH*scale);
+        if(uya) { float rw=art.shapeWidth(GameArt.RING)*s/2,rh=art.shapeHeight(GameArt.RING)*s/2; art.stretch(c,GameArt.RING,new RectF(cx-rw,cy-rh,cx+rw,cy+rh),s,.5f); }
+        else {
+            // The corners of the game's windows.
+            art.at(c,GameArt.CORNER_TOP,area.left+14*u,area.top+14*u,.9f*u);
+            art.at(c,GameArt.CORNER_BOTTOM,area.right-14*u,area.bottom-14*u,.9f*u);
+        }
+        float half=art.shapeWidth(GameArt.CELL)*s/2,icon=(dl?12:10.5f)*s;
+        JSONObject held=null;
+        for(int i=0;i<slots.length();i++) {
+            JSONObject sl=slots.optJSONObject(i); if(sl==null) continue;
+            float sx=x+(float)sl.optDouble("x")*scale,sy=y+(float)sl.optDouble("y")*scale;
+            boolean have=sl.optInt("id")>0,on=have && sl.optBoolean("selected");
+            if(on) held=sl;
+            RectF cell=new RectF(sx-half,sy-half,sx+half,sy+half);
+            if(uya && on) { half=15.4f*s; cell.set(sx-half,sy-half,sx+half,sy+half); art.stretch(c,GameArt.CELL,cell,2*half/art.shapeWidth(GameArt.CELL),.5f); half=art.shapeWidth(GameArt.CELL)*s/2; }
+            else if(dl && (on || !have)) art.stretch(c,on?GameArt.ROW_ON:GameArt.ROW,cell,s,.5f);
+            Bitmap b=texture(sl.optInt("key")); if(b==null) continue;
+            resetPaint(); if(have && !sl.optBoolean("enabled")) paint.setAlpha(120);
+            glyphTarget.set(sx-icon,sy-icon,sx+icon,sy+icon); c.drawBitmap(b,null,glyphTarget,paint);
+        }
+        if(held==null) for(int i=0;i<slots.length() && held==null;i++) { JSONObject sl=slots.optJSONObject(i); if(sl!=null && sl.optInt("id")>0) held=sl; }
+        String name=held==null?"":held.optString("name"); int ammo=held==null?-1:held.optInt("ammo",-1);
+        String count=ammo+"/"+(held==null?0:held.optInt("max")); int ink=ammo==0?Color.rgb(255,64,64):GOLD;
+        if(dl) {
+            // The middle cell has the weapon chosen, as in the game; its name and ammo are above and below the frame.
+            art.stretch(c,GameArt.CELL,new RectF(cx-half,cy-half,cx+half,cy+half),s,.5f);
+            Bitmap b=held==null?null:texture(held.optInt("key"));
+            if(b!=null) { resetPaint(); glyphTarget.set(cx-icon,cy-icon,cx+icon,cy+icon); c.drawBitmap(b,null,glyphTarget,paint); }
+            art.at(c,GameArt.RING,cx,cy,s);
+            fittedLabel(c,name,x+boxW*scale/2,cy-84*s,1.15f*scale,boxW*scale,BLUE);
+            if(ammo>=0) label(c,count,cx,cy+66*s,1.15f*scale,ink);
+        } else if(uya) {
+            // On two lines at a space or a hyphen, as the game's ring has it.
+            int cut=Math.max(name.indexOf(' '),name.indexOf('-'));
+            float width=48*s;
+            if(cut>0 && cut<name.length()-1) {
+                fittedLabel(c,name.substring(0,cut+1).trim(),cx,cy-17*s,scale*.95f,width,GOLD);
+                fittedLabel(c,name.substring(cut+1),cx,cy-7*s,scale*.95f,width,GOLD);
+            } else fittedLabel(c,name,cx,cy-12*s,scale*.95f,width,GOLD);
+            if(ammo>=0) label(c,count,cx,cy+6*s,1.1f*scale,ink);
+        }
+        resetPaint();
+    }
     private void quickSelect(Canvas c,RectF area) {
+        if(art!=null) { artRing(c,area); return; }
         if(gc) { gcRing(c,area); return; }
         float pixelAspect=13f/12f,scale=Math.min((area.width()-8*unit())/((boxW+14)*pixelAspect),area.height()/(boxH+14));
         float sx=scale*pixelAspect,x=area.centerX()-boxW*sx/2,y=area.centerY()-boxH*scale/2;
@@ -677,7 +809,7 @@ final class WeaponWheel extends View {
         c.restore();
     }
     private void collectibleIcon(Canvas c,int key,float cx,float cy,float size,boolean gold) {
-        Bitmap bitmap=textures.get(key); if(bitmap==null) return;
+        Bitmap bitmap=texture(key); if(bitmap==null) return;
         resetPaint(); if(gold) modulate(180,135,36,128);
         float scale=size/Math.max(bitmap.getWidth(),bitmap.getHeight());
         float w=bitmap.getWidth()*scale,h=bitmap.getHeight()*scale;
@@ -688,11 +820,13 @@ final class WeaponWheel extends View {
         float u=unit(),right=getWidth()-12*u;
         float goldLeft=right-184*u,skillLeft=right-90*u;
         skillButton.set(skillLeft,0,right,39*u);
-        if(showingSkills) { resetPaint(); paint.setColor(Color.rgb(38,42,43)); c.drawRect(skillButton,paint); }
+        if(showingSkills && art==null) { resetPaint(); paint.setColor(Color.rgb(38,42,43)); c.drawRect(skillButton,paint); }
+        if(art!=null) row(c,new RectF(skillLeft+2*u,5*u,right-1*u,36*u),showingSkills);
         collectibleIcon(c,collectibleInfo.optInt("boltIcon"),goldLeft+18*u,20*u,30*u,!gc);
         label(c,collectibleInfo.optInt("goldFound")+"/"+collectibleInfo.optInt("goldTotal"),goldLeft+59*u,13*u,u,GOLD);
         collectibleIcon(c,collectibleInfo.optInt("skillIcon"),skillLeft+18*u,20*u,30*u,false);
         label(c,collectibleInfo.optInt("skillFound")+"/"+collectibleInfo.optInt("skillTotal"),skillLeft+60*u,13*u,u,GOLD);
+        if(art!=null) return;
         resetPaint(); paint.setColor(showingSkills?GOLD:BLUE);
         c.drawRect(skillLeft+8*u,36*u,right-8*u,37*u,paint);
     }
@@ -706,7 +840,7 @@ final class WeaponWheel extends View {
         if(!line.isEmpty()) lines.add(line); return lines;
     }
     private void skillsCanvas(Canvas c,RectF area) {
-        float u=unit(); panel(c,area,true);
+        float u=unit(); frame(c,area,true);
         skillBack.set(area.right-120*u,area.top+5*u,area.right-8*u,area.top+49*u);
         float titleLeft=area.left+10*u,titleRight=skillBack.left-8*u;
         fittedLabel(c,mapTitle,(titleLeft+titleRight)/2,area.top+9*u,u,titleRight-titleLeft,BLUE);
@@ -731,8 +865,8 @@ final class WeaponWheel extends View {
         c.save(); c.clipRect(skillViewport); c.translate(0,-skillList.scroll);
         for(int i=0;i<skillRows.size();i++) {
             SkillRow row=skillRows.get(i); RectF r=row.bounds; boolean expanded=skillList.selected==row.id;
-            panel(c,r,expanded);
-            collectibleIcon(c,collectibleInfo.optInt(row.complete?"checkIcon":"skillIcon"),r.left+20*u,r.top+22*u,26*u,false);
+            row(c,r,expanded);
+            collectibleIcon(c,row.complete?collectibleInfo.optInt("checkIcon"):collectibleInfo.optInt("todoIcon",collectibleInfo.optInt("skillIcon")),r.left+20*u,r.top+22*u,26*u,false);
             float left=r.left+42*u,right=r.right-105*u;
             fittedLabel(c,row.name,(left+right)/2,r.top+14*u,1.05f*u,right-left,expanded?GOLD:BLUE);
             label(c,row.complete?"DONE":"TO DO",r.right-62*u,r.top+14*u,.75f*u,row.complete?GOLD:BLUE);
@@ -746,7 +880,7 @@ final class WeaponWheel extends View {
         if(skillMaxScroll>0) {
             float thumb=skillViewport.height()*skillViewport.height()/(skillViewport.height()+skillMaxScroll);
             float top=skillViewport.top+(skillViewport.height()-thumb)*skillList.scroll/skillMaxScroll;
-            resetPaint(); paint.setColor(BLUE); c.drawRect(skillViewport.right-3*u,top,skillViewport.right,top+thumb,paint);
+            resetPaint(); paint.setColor(hue(BLUE)); c.drawRect(skillViewport.right-3*u,top,skillViewport.right,top+thumb,paint);
         }
     }
     private void showSkills(boolean show) {
@@ -773,7 +907,7 @@ final class WeaponWheel extends View {
     }
     @Override protected void onDraw(Canvas c) {
         float u=unit(),w=getWidth(),h=getHeight(),bottom=h-footer();
-        c.drawColor(gc?GC_DEEP:Color.rgb(8,8,16));
+        c.drawColor(art!=null?art.back:gc?GC_DEEP:Color.rgb(8,8,16));
         pagerBox.setEmpty(); skillButton.setEmpty();
         if(!menu && (!enabled || !gc && draws.length()==0)) {
             homeBox.setEmpty(); wheelBox.setEmpty(); mapBox.setEmpty(); mapControls.setEmpty();
@@ -781,15 +915,20 @@ final class WeaponWheel extends View {
             if(mode==1 || mode==2 || mode==6) label(c,"Skip",w/2,h-30*u,u,BLUE);
             return;
         }
+        if(art!=null) {
+            // The game's own bar behind the title; Deadlocked's windows have their corners marked.
+            if(dl) { art.stretch(c,GameArt.HEADER,new RectF(0,0,w,41*u),u,.62f); }
+            else art.stretch(c,GameArt.HEADER,new RectF(4*u,2*u,w-4*u,42*u),.8f*u,.62f);
+        }
         String title="QUICK SELECT "+(wheelPage+1)+" / "+pageSlots.length;
         boolean progressHeader=!menu && companionPage!=QUICK_SELECT && collectibleInfo.has("level");
         float titleLeft=64*u,titleRight=progressHeader?w-202*u:w-64*u;
-        fittedLabel(c,menu?(gc?"MEGACORP - GAME MENU":"GADGETRON - GAME MENU"):companionPage==QUICK_SELECT?title:gc?"MEGACORP":"GADGETRON",
-            (titleLeft+titleRight)/2,12*u,1.2f*u,titleRight-titleLeft,GOLD);
+        fittedLabel(c,menu?(uya||dl?"GAME MENU":gc?"MEGACORP - GAME MENU":"GADGETRON - GAME MENU"):companionPage==QUICK_SELECT?title:dl?"DEADLOCKED":uya?"UP YOUR ARSENAL":gc?"MEGACORP":"GADGETRON",
+            (titleLeft+titleRight)/2,(art!=null && dl?8:12)*u,1.2f*u,titleRight-titleLeft,GOLD);
         if(progressHeader) collectibleHeader(c);
         home(c);
         if(!menu && companionPage==QUICK_SELECT) pager(c);
-        resetPaint(); paint.setColor(Color.rgb(112,112,64)); c.drawRect(16*u,39*u,w-16*u,41*u,paint);
+        if(art==null) { resetPaint(); paint.setColor(Color.rgb(112,112,64)); c.drawRect(16*u,39*u,w-16*u,41*u,paint); }
         RectF area=bodyArea; area.set(16*u,50*u,w-16*u,bottom-10*u);
         if(menu && startPage!=null) startCanvas(c,area);
         else if(menu && qsPage!=null) quickSelectPage(c,area);
@@ -809,7 +948,8 @@ final class WeaponWheel extends View {
             }
             quickSelect(c,ringArea); liveMap(c,mapArea);
         }
-        resetPaint(); paint.setColor(Color.rgb(112,112,64)); c.drawRect(16*u,bottom,w-16*u,bottom+u,paint);
+        if(art!=null) footerButtons(c,bottom);
+        else { resetPaint(); paint.setColor(Color.rgb(112,112,64)); c.drawRect(16*u,bottom,w-16*u,bottom+u,paint); }
         if(menu && startFooter()) label(c,"Resume",w/2,bottom+12*u,u,BLUE);
         else if(menu && qsPage!=null) { label(c,"Back",w/4,bottom+12*u,u,BLUE); label(c,"Resume",w*3/4,bottom+12*u,u,BLUE); }
         else if(menu) {
@@ -819,6 +959,18 @@ final class WeaponWheel extends View {
             }
         } else {
             for(int i=0;i<3;i++) label(c,i==2 && (mode==1 || mode==2 || mode==6)?"Skip":GAME_NAV[i],w/3*(i+.5f),bottom+12*u,u,i==0&&companionPage==QUICK_SELECT || i==1&&companionPage==MAP?GOLD:BLUE);
+        }
+    }
+    /** The footer's buttons on the game's own bars, where onTouchEvent has them. */
+    private void footerButtons(Canvas c,float bottom) {
+        float u=unit(),w=getWidth();
+        boolean pages=menu && !startFooter() && qsPage==null;
+        for(int line=0;line<(pages?2:1);line++) {
+            int n=pages?(line==0?6:4):menu?(startFooter()?1:2):3;
+            for(int i=0;i<n;i++) {
+                float left=w/n*i+(i==0?10:4)*u,right=w/n*(i+1)-(i==n-1?10:4)*u,top=bottom+(line*36+3)*u;
+                row(c,new RectF(left,top,right,top+31*u),!menu && (i==0?companionPage==QUICK_SELECT:i==1 && companionPage==MAP));
+            }
         }
     }
     @Override public boolean onTouchEvent(MotionEvent e) {

@@ -442,7 +442,7 @@ pub mod text_render {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use super::Tex;
+        use crate::prims::Tex;
         use rc_formats::font::{Glyph, GLYPHS};
 
         fn glyphs() -> GlyphTable {

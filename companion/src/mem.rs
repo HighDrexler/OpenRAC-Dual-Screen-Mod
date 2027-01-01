@@ -8,23 +8,32 @@
 
 /// `openrac_api.relocate_data`.
 pub type Relocate = unsafe extern "C" fn(u32) -> u32;
+/// `openrac_api.relocate_level_data`.
+pub type RelocateLevel = unsafe extern "C" fn(i32, u32) -> u32;
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub struct Mem {
     base: *mut u8,
     relocate: Option<Relocate>,
+    relocate_level: Option<RelocateLevel>,
 }
 
 // The game's memory lives for the program; the game's thread is the only one that reads it through Mem.
 unsafe impl Send for Mem {}
 
 impl Mem {
-    pub fn new(base: *mut u8, relocate: Option<Relocate>) -> Mem { Mem { base, relocate } }
+    pub fn new(base: *mut u8, relocate: Option<Relocate>) -> Mem { Mem { base, relocate, relocate_level: None } }
+    pub fn with_levels(self, relocate_level: Option<RelocateLevel>) -> Mem { Mem { relocate_level, ..self } }
 
     /// `relocate_data(address)`: where a global of the executable is in the level loaded now (itself without it).
     pub fn relocate(&self, address: u32) -> u32 {
         self.relocate.map_or(address, |r| unsafe { r(address) })
+    }
+
+    /// `relocate_level_data(level, address)`: where a global of `level`'s program is in the level loaded now.
+    pub fn relocate_level(&self, level: i32, address: u32) -> u32 {
+        self.relocate_level.map_or(address, |r| unsafe { r(level, address) })
     }
 
     fn at(&self, address: u32) -> *mut u8 {
